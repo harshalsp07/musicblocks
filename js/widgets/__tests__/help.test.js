@@ -1789,44 +1789,107 @@ describe("tour card and arrow stylesheet layout (#5083)", () => {
 
     const getMatches = (pattern, source = css) => [...source.matchAll(pattern)];
 
-    const getMediaBlocks = mediaHeaderPattern => {
+    const getMediaBlocks = (mediaHeaderPattern, source = css) => {
         const blocks = [];
         let match;
         const re = new RegExp(mediaHeaderPattern.source, "g");
-        while ((match = re.exec(css)) !== null) {
-            const openIdx = css.indexOf("{", match.index);
+        while ((match = re.exec(source)) !== null) {
+            const openIdx = source.indexOf("{", match.index);
             if (openIdx === -1) break;
             let depth = 1;
             let i = openIdx + 1;
-            while (i < css.length && depth > 0) {
-                if (css[i] === "{") depth++;
-                else if (css[i] === "}") depth--;
+            while (i < source.length && depth > 0) {
+                if (source[i] === "{") depth++;
+                else if (source[i] === "}") depth--;
                 i++;
             }
-            blocks.push(css.slice(openIdx + 1, i - 1));
+            blocks.push(source.slice(openIdx + 1, i - 1));
+            re.lastIndex = i;
         }
         return blocks;
     };
 
+    const stripMediaBlocks = (source = css) => {
+        let out = "";
+        let cursor = 0;
+        let match;
+        const re = /@media\b[^{]*\{/g;
+        while ((match = re.exec(source)) !== null) {
+            out += source.slice(cursor, match.index);
+            const openIdx = source.indexOf("{", match.index);
+            let depth = 1;
+            let i = openIdx + 1;
+            while (i < source.length && depth > 0) {
+                if (source[i] === "{") depth++;
+                else if (source[i] === "}") depth--;
+                i++;
+            }
+            cursor = i;
+            re.lastIndex = i;
+        }
+        return out + source.slice(cursor);
+    };
+
+    const getArrowOffset = (source, arrowId, prop) => {
+        const decls = getMatches(
+            new RegExp(`(?:^|[}\\s])#${arrowId}\\s*\\{([^}]*)\\}`, "gm"),
+            source
+        ).map(m => m[1]);
+        let value = null;
+        for (const decl of decls) {
+            for (const m of getMatches(new RegExp(`\\b${prop}\\s*:\\s*([^;]+)`, "g"), decl)) {
+                value = m[1].trim();
+            }
+        }
+        return value;
+    };
+
+    const getSelectorDecls = (selectorPattern, source) =>
+        getMatches(selectorPattern, source)
+            .map(m => m[1])
+            .join("\n");
+
+    const baseCss = stripMediaBlocks(css);
+    const media600Css = getMediaBlocks(/@media[^{]*max-width\s*:\s*600px[^{]*\{/).join("\n");
+    const media320Css = getMediaBlocks(/@media[^{]*max-width\s*:\s*320px[^{]*\{/).join("\n");
+
     test("keeps #left-arrow and #right-arrow horizontally symmetric across desktop and mobile", () => {
-        // Base/desktop rules must use matching left/right edge offsets (no 10px vs 25px asymmetry)
-        const leftDecls = getMatches(/(?:^|[}\s])#left-arrow\s*\{([^}]*)\}/gm).map(m => m[1]);
-        const rightDecls = getMatches(/(?:^|[}\s])#right-arrow\s*\{([^}]*)\}/gm).map(m => m[1]);
+        // Check each breakpoint separately so an asymmetric desktop or 600px rule cannot hide behind 320px
+        const scopes = [
+            { name: "base", source: baseCss },
+            { name: "max-width: 600px", source: media600Css },
+            { name: "max-width: 320px", source: media320Css }
+        ];
+        for (const scope of scopes) {
+            const leftOffset = getArrowOffset(scope.source, "left-arrow", "left");
+            const rightOffset = getArrowOffset(scope.source, "right-arrow", "right");
+            expect({ scope: scope.name, leftOffset }).not.toEqual({
+                scope: scope.name,
+                leftOffset: null
+            });
+            expect({ scope: scope.name, rightOffset }).not.toEqual({
+                scope: scope.name,
+                rightOffset: null
+            });
+            expect({ scope: scope.name, offset: leftOffset }).toEqual({
+                scope: scope.name,
+                offset: rightOffset
+            });
+        }
 
-        expect(leftDecls.length).toBeGreaterThan(0);
-        expect(rightDecls.length).toBeGreaterThan(0);
-
-        const lastLeft = leftDecls[leftDecls.length - 1];
-        const lastRight = rightDecls[rightDecls.length - 1];
-        const leftPx = lastLeft.match(/\bleft\s*:\s*(\d+px)/);
-        const rightPx = lastRight.match(/\bright\s*:\s*(\d+px)/);
-
-        expect(leftPx).not.toBeNull();
-        expect(rightPx).not.toBeNull();
-        expect(leftPx[1]).toBe(rightPx[1]);
+        // Any other @media blocks defining either offset must stay symmetric as well
+        for (const block of getMediaBlocks(/@media\b[^{]*\{/)) {
+            const leftOffset = getArrowOffset(block, "left-arrow", "left");
+            const rightOffset = getArrowOffset(block, "right-arrow", "right");
+            if (leftOffset !== null || rightOffset !== null) {
+                expect(leftOffset).toBe(rightOffset);
+            }
+        }
 
         // No asymmetric right: 25px override colliding with card borders on narrow tablets
-        for (const decl of rightDecls) {
+        const allRightDecls = getMatches(/(?:^|[}\s])#right-arrow\s*\{([^}]*)\}/gm).map(m => m[1]);
+        expect(allRightDecls.length).toBeGreaterThan(0);
+        for (const decl of allRightDecls) {
             expect(decl).not.toMatch(/\bright\s*:\s*25px/);
         }
     });
@@ -1839,7 +1902,9 @@ describe("tour card and arrow stylesheet layout (#5083)", () => {
     });
 
     test("stabilizes #helpScrollWrapper scrollbar gutters on both edges so cards stay centered", () => {
-        const scrollWrapperRules = getMatches(/#helpScrollWrapper\s*\{([^}]*)\}/g).map(m => m[1]);
+        const scrollWrapperRules = getMatches(/#helpScrollWrapper\s*\{([^}]*)\}/g, baseCss).map(
+            m => m[1]
+        );
         expect(scrollWrapperRules.length).toBeGreaterThan(0);
         expect(
             scrollWrapperRules.some(r => /scrollbar-gutter\s*:\s*stable\s+both-edges/.test(r))
@@ -1867,24 +1932,79 @@ describe("tour card and arrow stylesheet layout (#5083)", () => {
     });
 
     test("fills fullscreen mobile modal height without clipping tall tour cards", () => {
-        const helpScrollRules = getMatches(/#helpScrollWrapper\s*\{([^}]*)\}/g)
-            .map(m => m[1])
-            .join("\n");
-        const helpBodyRules = getMatches(/#helpBodyDiv\s*\{([^}]*)\}/g)
-            .map(m => m[1])
-            .join("\n");
+        const baseHelpBodyDecls = getSelectorDecls(
+            /(?:^|[}\s])#helpBodyDiv\s*\{([^}]*)\}/gm,
+            baseCss
+        );
+        expect(baseHelpBodyDecls).toMatch(/\bflex-shrink\s*:\s*0/);
 
-        expect(helpBodyRules).toMatch(/\bflex-shrink\s*:\s*0/);
-        expect(helpScrollRules).toMatch(/max-height\s*:\s*none/);
-        expect(css).toMatch(
-            /\.help-widget-frame\s*>\s*\.wfWinBody\s*\{[^}]*height\s*:\s*calc\(100%\s*-\s*56px\)/
+        // 600px breakpoint must enforce definite frame bounds, remove 70vh cap with viewport fallback, and center #helpBodyDiv
+        const frame600Decls = getSelectorDecls(
+            /#floatingWindows\s*>\s*\.windowFrame\.help-widget-frame\s*\{([^}]*)\}/g,
+            media600Css
         );
-        expect(css).toMatch(
-            /\.help-widget-frame\s*>\s*\.wfWinBody\s*\{[^}]*height\s*:\s*calc\(100%\s*-\s*48px\)/
+        expect(frame600Decls).toMatch(/\bmin-width\s*:\s*0\s*!important/);
+        expect(frame600Decls).toMatch(/\bmin-height\s*:\s*0\s*!important/);
+        expect(frame600Decls).toMatch(/\bmax-width\s*:\s*100vw\s*!important/);
+
+        const frameFallbackMatch = media600Css.match(
+            /\.windowFrame\.help-widget-frame:where\(([\s\S]*?)\)\s*\{([^}]*)\}/
         );
-        expect(css).toMatch(
-            /\.wfbWidget\.help-widget-body\s*\{[^}]*max-height\s*:\s*none\s*!important/
+        expect(frameFallbackMatch).not.toBeNull();
+        expect(frameFallbackMatch[1]).toMatch(/\.wfWinBody\[style\*="display:\s*none"\]/);
+        expect(frameFallbackMatch[2]).toMatch(/\bwidth\s*:\s*100vw\s*!important/);
+        expect(frameFallbackMatch[2]).toMatch(/\bheight\s*:\s*100vh\s*!important/);
+        expect(frameFallbackMatch[2]).toMatch(/\bmax-height\s*:\s*100vh\s*!important/);
+
+        const body600Decls = getSelectorDecls(
+            /#floatingWindows\s*>\s*\.windowFrame\.help-widget-frame\s*>\s*\.wfWinBody\s*\{([^}]*)\}/g,
+            media600Css
         );
-        expect(helpBodyRules).toMatch(/\bmargin\s*:\s*auto/);
+        expect(body600Decls).toMatch(/\bheight\s*:\s*calc\(100%\s*-\s*56px\)/);
+        expect(body600Decls).toMatch(/\bmax-height\s*:\s*calc\(100vh\s*-\s*56px\)/);
+        expect(body600Decls).toMatch(/\bmin-height\s*:\s*0/);
+
+        const widget600Decls = getSelectorDecls(
+            /\.wfbWidget\.help-widget-body\s*\{([^}]*)\}/g,
+            media600Css
+        );
+        expect(widget600Decls).toMatch(/\bmax-height\s*:\s*calc\(100vh\s*-\s*56px\)\s*!important/);
+        expect(widget600Decls).toMatch(/\bdisplay\s*:\s*flex/);
+        expect(widget600Decls).toMatch(/\bflex-direction\s*:\s*column/);
+        expect(widget600Decls).toMatch(/\bmin-height\s*:\s*0/);
+
+        const scroll600Decls = getSelectorDecls(
+            /(?:^|[}\s])#helpScrollWrapper\s*\{([^}]*)\}/gm,
+            media600Css
+        );
+        expect(scroll600Decls).toMatch(/\bmax-height\s*:\s*calc\(100vh\s*-\s*56px\)/);
+        expect(scroll600Decls).toMatch(/\bflex\s*:\s*1\s+1\s+auto/);
+        expect(scroll600Decls).toMatch(/\bmin-height\s*:\s*0/);
+
+        const helpBody600Decls = getSelectorDecls(
+            /(?:^|[}\s])#helpBodyDiv\s*\{([^}]*)\}/gm,
+            media600Css
+        );
+        expect(helpBody600Decls).toMatch(/\bmargin\s*:\s*auto/);
+
+        // 320px breakpoint has a 48px title bar, so body/widget/scroll heights update in that scope
+        const body320Decls = getSelectorDecls(
+            /#floatingWindows\s*>\s*\.windowFrame\.help-widget-frame\s*>\s*\.wfWinBody\s*\{([^}]*)\}/g,
+            media320Css
+        );
+        expect(body320Decls).toMatch(/\bheight\s*:\s*calc\(100%\s*-\s*48px\)/);
+        expect(body320Decls).toMatch(/\bmax-height\s*:\s*calc\(100vh\s*-\s*48px\)/);
+
+        const widget320Decls = getSelectorDecls(
+            /\.wfbWidget\.help-widget-body\s*\{([^}]*)\}/g,
+            media320Css
+        );
+        expect(widget320Decls).toMatch(/\bmax-height\s*:\s*calc\(100vh\s*-\s*48px\)\s*!important/);
+
+        const scroll320Decls = getSelectorDecls(
+            /(?:^|[}\s])#helpScrollWrapper\s*\{([^}]*)\}/gm,
+            media320Css
+        );
+        expect(scroll320Decls).toMatch(/\bmax-height\s*:\s*calc\(100vh\s*-\s*48px\)/);
     });
 });
